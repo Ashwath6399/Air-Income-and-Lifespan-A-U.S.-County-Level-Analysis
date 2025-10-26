@@ -1,0 +1,396 @@
+---
+title: "Data Wrangling Project, Ashwath Ramsundar; Manideep Pendyala"
+output:
+  html_document: default
+  pdf_document: default
+date: "2025-05-07"
+---
+
+Goal - How Air Pollution and Income Relate to Life Expectancy In US Counties ?
+
+
+In real life, factors like air quality, household wealth, and longevity rarely act alone. A small change in one dimension (e.g. a slight rise in PM₂.₅) can ripple through income, health care access, and ultimately life span – much like the “butterfly effect.” Yet most analyses treat these variables in isolation.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This is the setup, where we are loading all the necessary libraries needed for our project. 
+
+The main libraries to focus on are:
+dplyr       - filtering, mutating, summarizing and joining tables
+readxl.     - To read the csv files which are our datasets 
+stringr     - String manipulation (e.g. padding and cleaning FIPS codes)
+plotly      - Interactive visualizations (e.g. 3D scatter matrices)
+sf          - Handling spatial (“simple features”) data for mapping
+choroplethr - To plot chloropleth maps 
+
+```{r}
+library(dplyr)
+library(readxl)
+library(stringr)
+library(tidycensus)
+library(ggplot2)
+library(plotly)
+library(jsonlite)
+library(sf)
+library(choroplethr)
+library(choroplethrMaps)
+library(gridExtra)
+```
+
+
+------ Ashwath. Ramsundar ---------
+
+The life expectancy dataset, sourced from the CDC’s USALEEP project, originally reported life expectancy at the census tract level. Since our analysis focused on counties, we aggregated the data by computing the average life expectancy for each county using the STATE2KX and CNTY2KX codes. These numeric codes were used to construct a standardized 5-digit FIPS code, which uniquely identifies each county in the U.S. 
+
+```{r pressure, echo=FALSE}
+life_exp_data <- read.csv("US_A.CSV")
+head(life_exp_data, 10)
+
+life_clean <- life_exp_data %>%
+  mutate(fips = paste0(ifelse(STATE2KX < 10, paste0("0", STATE2KX), as.character(STATE2KX)),
+      ifelse(CNTY2KX < 10, paste0("00", CNTY2KX),
+             ifelse(CNTY2KX < 100, paste0("0", CNTY2KX), as.character(CNTY2KX)))))%>%
+  group_by(fips) %>%
+  summarise(life_expectancy = mean(e.0., na.rm = TRUE),
+    state = first(STATE2KX),
+    county = first(CNTY2KX))
+head(life_clean, 10)
+```
+To make the dataset more readable and mergeable, we joined it with a FIPS lookup table that provided state and county names. The final cleaned dataset contained one row per county, with columns for FIPS, state, county name, and average life expectancy—making it ready to merge with other datasets for analysis.
+
+```{r}
+fips_lookup <- read.csv("state_and_county_fips_master.csv", stringsAsFactors = FALSE)
+fips_lookup <- fips_lookup %>%
+  mutate(fips = as.character(fips),
+         fips = ifelse(nchar(fips) == 4, paste0("0", fips), fips))
+head(fips_lookup)
+
+life_clean_named <- life_clean %>%
+  select(-state, -county) %>%
+  left_join(fips_lookup, by = "fips") %>%
+  select(fips, state, county = name, life_expectancy)
+life_clean_named
+```
+The cleaned life expectancy dataset now provides a tidy and readable summary of county-level health outcomes across the U.S. Each row represents a unique county identified by a standardized 5-digit FIPS code, along with the corresponding state abbreviation, full county name, and the average life expectancy at birth (in years) aggregated from tract-level data. This final format makes the dataset merge-ready with other county-level sources such as pollution or income data, and ensures consistent geographic granularity for downstream analysis and visualization.
+
+
+
+Next, I visualized the cleaned dataset using histogram visualizes the distribution of county-level life expectancy across the United States. 
+
+Most counties cluster around 76 to 80 years, forming a roughly symmetric bell-shaped curve. A smaller number of counties fall below 72 or above 84 years, indicating a relatively narrow spread. This suggests that while there are disparities in life expectancy, the majority of U.S. counties fall within a consistent central range.
+```{r}
+ggplot(life_clean_named, aes(x = life_expectancy)) +
+  geom_histogram(fill = "lightpink", bins = 30) +
+  labs(title = "Distribution of Life Expectancy Across U.S. Counties",
+       x = "Life Expectancy (Years)",
+       y = "Number of Counties") +
+  theme_minimal()
+```
+
+
+In this section of code, I calculated and visualized the average life expectancy for each U.S. state using an interactive bar chart. First, I grouped my cleaned dataset by state and computed the mean life expectancy. I then used ggplot2 to create a horizontal bar chart where each bar represents a state, sorted in descending order of life expectancy. To make the chart more engaging, I used plotly::ggplotly() to convert it into an interactive plot, allowing users to hover over each bar and view the exact state name and average life expectancy. This helped me highlight regional differences in life expectancy across the country in a more dynamic and user-friendly way.
+
+```{r}
+interactive_plot <- life_clean_named %>%
+  group_by(state) %>%
+  summarise(avg_life = mean(life_expectancy, na.rm = TRUE)) %>%
+  arrange(desc(avg_life)) %>%
+  ggplot(aes(x = reorder(state, avg_life), y = avg_life,
+             text = paste("State:", state, "<br>Life Expectancy:", round(avg_life, 1)))) +
+  geom_col(fill = "coral") +
+  coord_flip() +
+  labs(title = "Average Life Expectancy by State",
+       x = "State", y = "Avg Life Expectancy") +
+  theme_minimal()
+ggplotly(interactive_plot, tooltip = "text")
+```
+This interactive bar chart, created using the plotly package, displays the average life expectancy by U.S. state. Each bar represents a state, arranged from highest to lowest average life expectancy. States like Hawaii and California appear near the top, while Mississippi and Alabama rank lower. The use of tooltips allows viewers to hover over each bar and see precise values, enhancing engagement and clarity in comparing state-level disparities.
+
+
+------ Manideep Pendyala ---------
+
+Here, I worked with median household income data from the 2022 American Community Survey (ACS) 5-Year Estimates, provided at the county level. The original dataset contains many columns, but I only needed the one representing median income: S1901_C01_012E. I renamed this column to median_income for clarity and extracted the 5-digit county-level FIPS code from the GEO_ID field by isolating its last five characters.
+
+Since some FIPS codes were only four digits long (due to leading zeros being dropped), I padded them with a leading "0" using ifelse(nchar(fips) == 4, paste0("0", fips), fips) to ensure they matched the format used in other datasets. I then selected only the fips and median_income columns to keep the data tidy and merge-ready.
+
+A key issue with this dataset was that median_income was stored as a character string, with commas (e.g., “68,000”)—so it needed to be cleaned and converted to numeric before analysis. Additionally, a few counties were missing income data entirely, so these were handled during the merge process.
+
+```{r}
+income_data <- read.csv("ACSST5Y2022.S1901-Data.csv", stringsAsFactors = FALSE)
+
+income_clean <- income_data %>%
+  rename(median_income = S1901_C01_012E) %>%
+  mutate(fips = substr(GEO_ID, 10, 14),
+         fips = ifelse(nchar(fips) == 4, paste0("0", fips), fips)) %>%
+  select(fips, median_income)
+income_clean
+
+```
+
+
+
+Here, I worked with daily PM2.5 air pollution data from the EPA’s Air Quality System (AQS) for the year 2022. The original dataset contains daily PM2.5 readings at the monitoring site level, along with state and county codes.
+
+To clean this dataset, I first filtered out missing values using filter(!is.na(Arithmetic.Mean)), ensuring I only worked with valid pollution measurements. Then, I constructed 5-digit county-level FIPS codes by combining State.Code and County.Code, padding them with leading zeroes where needed. This step was necessary to match the FIPS format used in the other datasets and ensure proper joins later.
+
+Next, I grouped the data by FIPS code and computed the average PM2.5 reading per county across the entire year using mean(Arithmetic.Mean, na.rm = TRUE). I also kept the first recorded values for state, county, and city as descriptive information for each FIPS.
+
+The resulting pm25_clean dataset gives a single annual average PM2.5 value per county, making it directly compatible for merging with the life expectancy and income datasets. One challenge with this dataset was that not all counties have EPA monitoring stations, so many were missing entirely and would result in NAs when merging.
+```{r}
+pm25_data <- read.csv("daily_88101_2022.csv")
+pm25_clean <- pm25_data %>%
+  filter(!is.na(Arithmetic.Mean)) %>%
+  mutate(
+    state_fips = ifelse(State.Code < 10, paste0("0", State.Code), as.character(State.Code)),
+    county_fips = case_when(
+      County.Code < 10 ~ paste0("00", County.Code),
+      County.Code < 100 ~ paste0("0", County.Code),
+      TRUE ~ as.character(County.Code)),
+    fips = paste0(state_fips, county_fips)) %>%
+  group_by(fips) %>%
+  summarise(pm25_annual_avg = mean(Arithmetic.Mean, na.rm = TRUE),
+    state = first(State.Name),
+    county = first(County.Name),
+    city = first(City.Name),
+    .groups = "drop")
+pm25_clean
+```
+
+
+In this step, I created a state-level summary of PM2.5 pollution using the raw EPA daily air quality data. After filtering out missing values, I grouped the data by State.Name to calculate the average PM2.5 level for each state using the mean() function.
+
+In addition to the average pollution level, I also calculated n_days, which represents the number of valid daily PM2.5 observations recorded for each state in 2022. This helps assess both the pollution level and the completeness of the data per state.
+
+Finally, I sorted the results in descending order using arrange(desc(avg_pm25)) so that states with the highest average PM2.5 levels appear at the top of the table.
+
+This summary gave me a high-level view of which states experienced the worst air pollution on average, and where the monitoring data was most extensive.
+```{r}
+pm25_by_state <- pm25_data %>%
+  filter(!is.na(Arithmetic.Mean)) %>%
+  group_by(State.Name) %>%
+  summarise(avg_pm25 = mean(Arithmetic.Mean),
+    n_days = n()) %>%
+  arrange(desc(avg_pm25))
+pm25_by_state
+```
+
+In this section of the analysis, I examined how PM2.5 pollution levels varied across months during the year 2022. I started by extracting the month from the Date.Local column using substr(), which allowed me to isolate the 6th and 7th characters representing the month in the date string.
+
+Next, I grouped the dataset by month and calculated the average PM2.5 value for each month using mean(Arithmetic.Mean, na.rm = TRUE). This produced a month-by-month summary of air pollution levels.
+
+To visualize the results, I created a bar chart using geom_col() with skyblue fill color. The resulting plot clearly shows seasonal patterns, with higher PM2.5 levels in the winter months (e.g., January and December) and lower levels during spring and summer. This could reflect seasonal variation in industrial activity, heating usage, and atmospheric conditions.
+
+```{r}
+pm25_data %>%
+  mutate(month = substr(Date.Local, 6, 7)) %>%
+  group_by(month) %>%
+  summarise(avg_pm25 = mean(Arithmetic.Mean, na.rm = TRUE)) %>%
+  ggplot(aes(x = month, y = avg_pm25)) +
+  geom_col(fill = "skyblue") +
+  labs(title = "Monthly Average PM2.5 in 2022")
+```
+------- Team Component -------
+
+In this step, we are merging all three cleaned datasets—life expectancy, PM2.5 pollution, and median household income—into a single unified dataset called combined_data. Here’s how we approached it:
+- We started with life_clean_named, which contains county-level life expectancy along with readable state, county, and fips codes.
+- We then used a left_join() to merge this with the cleaned PM2.5 dataset (pm25_clean) using the common fips code, retaining only rows where pm25_annual_avg is available using filter(!is.na(...)).
+- Next, we joined the income dataset (income_clean) also by fips, bringing in median income values for each county.
+- Finally, we used mutate() and gsub() to remove commas from the median_income column and convert it from character to numeric so it can be used in calculations and visualizations.
+
+The final cleaned dataset, combined_data, contains 620 counties for which we successfully matched life expectancy, PM2.5 pollution, and median household income. Each row represents a U.S. county, uniquely identified by a 5-digit FIPS code, and includes:
+- state – the two-letter state abbreviation
+- county – the name of the county
+- life_expectancy – average life expectancy in years
+- pm25_annual_avg – average PM2.5 concentration for 2022 (µg/m³)
+- median_income – median household income (numeric, in dollars)
+This dataset allows us to analyze and visualize how air pollution and income levels vary across counties and how they might be associated with health outcomes like life expectancy. It is fully numeric and structured, ready for EDA, modeling, or mapping.
+
+```{r}
+combined_data <- life_clean_named %>%
+  left_join(pm25_clean %>% select(fips, pm25_annual_avg), by = "fips") %>%
+  filter(!is.na(pm25_annual_avg)) %>%
+  left_join(income_clean, by = "fips") %>%
+  mutate(median_income = as.numeric(gsub(",", "", median_income)))
+
+combined_data
+```
+
+
+EXPLORATORY DATA ANALYSIS (EDA)
+
+
+This scatter plot visualizes the relationship between PM2.5 air pollution (x-axis) and life expectancy (y-axis) across U.S. counties, with each point color-coded by state. It is an important starting point for our analysis because it allows us to observe broad patterns and variability between the two variables.
+
+While there’s a lot of spread, we can see a general negative trend—counties with higher PM2.5 levels tend to have slightly lower life expectancy. This visual helps frame the hypothesis that air pollution may negatively impact health outcomes. By using colors to distinguish states, we also get an early sense of potential regional clustering or disparities. This plot sets the foundation for deeper investigation, including stratification by tier, income comparison, and possible causal inference.
+```{r}
+ggplot(combined_data, aes(x = pm25_annual_avg, y = life_expectancy, color = state)) +
+  geom_point(alpha = 0.6) +
+  labs(title = "Life Expectancy vs PM2.5 by State",
+       x = "Annual PM2.5 (µg/m³)", y = "Life Expectancy (Years)") +
+  theme_minimal()
+```
+
+
+
+This boxplot shows the distribution of life expectancy across U.S. counties grouped into low, medium, and high PM2.5 exposure tiers. We used the ntile() function to divide counties into three equal-sized groups based on their pollution levels and assigned distinct colors to each group for clarity.
+
+By comparing these groups, we can see that counties in the low PM2.5 tier tend to have higher median life expectancy, while those in the high tier show lower medians and greater variability. This visualization helps us highlight potential disparities in health outcomes based on pollution exposure.
+```{r}
+combined_data %>%
+  filter(!is.na(pm25_annual_avg)) %>%
+  mutate(pm25_tier = factor(ntile(pm25_annual_avg, 3), 
+                            labels = c("Low", "Medium", "High"))) %>%
+  ggplot(aes(x = pm25_tier, y = life_expectancy, fill = pm25_tier)) +
+  geom_boxplot() +
+  labs(title = "Life Expectancy by PM2.5 Exposure Tier",
+       x = "PM2.5 Tier", y = "Life Expectancy") +
+  theme_minimal()
+```
+
+
+This bar chart focuses on New Jersey counties, allowing us to take a closer look at the relationship between life expectancy and PM2.5 pollution within a single state. We filtered the data to include only NJ counties, and used color shading to represent each county’s PM2.5 level, with darker bars indicating lower pollution.
+
+We observe that counties with lower PM2.5 levels—such as Morris and Atlantic Counties—generally have higher life expectancy, while those with higher pollution—like Camden and Union Counties—tend to be on the lower end of the spectrum. This localized view helps reinforce the broader trend we saw at the national level.
+```{r}
+combined_data %>%
+  filter(state == "NJ") %>%
+  ggplot(aes(x = reorder(county, -pm25_annual_avg), y = life_expectancy, fill = pm25_annual_avg)) +
+  geom_col() +
+  coord_flip() +
+  labs(title = "Life Expectancy vs PM2.5 in NJ Counties",
+       x = "County", y = "Life Expectancy", fill = "PM2.5") +
+  theme_minimal()
+```
+
+This bar chart displays the top 20 counties with the highest life expectancy in the United States. In the code, we used arrange(desc(life_expectancy)) to sort counties from highest to lowest life expectancy, then used slice_head(n = 20) to keep only the top 20. We then visualized these using geom_col() with dark blue bars and horizontal orientation for readability.
+
+This visualization helps us spotlight which counties are performing best in terms of longevity. Many of these counties are known for strong healthcare systems, higher income levels, or favorable environmental conditions, making them useful benchmarks when comparing to lower-performing counties.
+```{r}
+combined_data %>%
+  arrange(desc(life_expectancy)) %>%
+  slice_head(n = 20) %>%
+  ggplot(aes(x = reorder(county, life_expectancy), y = life_expectancy)) +
+  geom_col(fill = "darkblue") +
+  coord_flip() +
+  labs(title = "Top 20 Counties by Life Expectancy", x = "County", y = "Life Expectancy") +
+  theme_minimal()
+```
+
+This bar chart highlights the bottom 20 counties with the lowest life expectancy in the United States. The code sorts combined_data in ascending order using arrange(life_expectancy), then selects the first 20 rows with slice_head(n = 20). These counties are visualized using geom_col() with tomato-colored bars, reordered so the shortest bars (lowest values) appear at the top.
+
+This visualization is important because it draws attention to the most vulnerable counties, where public health challenges may be more severe. These counties are likely impacted by lower income, higher pollution, limited healthcare access, or other social determinants of health. Comparing these to top-performing counties can help direct policy or funding toward areas in need.
+
+```{r}
+combined_data %>%
+  arrange(life_expectancy) %>%
+  slice_head(n = 20) %>%
+  ggplot(aes(x = reorder(county, -life_expectancy), y = life_expectancy)) +
+  geom_col(fill = "tomato") +
+  coord_flip() +
+  labs(title = "Bottom 20 Counties by Life Expectancy", x = "County", y = "Life Expectancy") +
+  theme_minimal()
+```
+
+This bar chart displays the top 20 counties with the highest annual PM2.5 pollution levels. Using arrange(desc(pm25_annual_avg)), we sorted the data in descending order and selected the top 20 rows with slice_head(n = 20). The counties are visualized using purple bars in a horizontal format for clarity.
+
+This visualization is crucial because it identifies pollution hotspots—regions where residents are exposed to elevated fine particulate matter (PM2.5), a known environmental and health risk. These counties warrant further investigation and potential intervention, especially when considered alongside life expectancy or income data.
+```{r}
+combined_data %>%
+  arrange(desc(pm25_annual_avg)) %>%
+  slice_head(n = 20) %>%
+  ggplot(aes(x = reorder(county, pm25_annual_avg), y = pm25_annual_avg)) +
+  geom_col(fill = "purple") +
+  coord_flip() +
+  labs(title = "Top 20 Counties by PM2.5 Pollution", x = "County", y = "PM2.5 (µg/m³)") +
+  theme_minimal()
+```
+
+This scatter plot illustrates the relationship between median household income and life expectancy at the county level. Each dot represents a U.S. county, colored in dark green, with a fitted red regression line (geom_smooth(method = "lm")) showing the overall trend.
+
+From this chart, we observe a strong positive correlation: counties with higher median incomes tend to have longer life expectancies. The shaded area around the line represents the confidence interval of the linear fit. This visualization is critical for showing that economic conditions are a strong predictor of health outcomes, reinforcing the importance of socioeconomic context in public health analysis.
+```{r}
+ggplot(combined_data, aes(x = median_income, y = life_expectancy)) +
+  geom_point(alpha = 0.6, color = "darkgreen") +
+  geom_smooth(method = "lm", se = TRUE, color = "red") +
+  labs(title = "Life Expectancy vs Median Household Income",
+       x = "Median Income ($)", y = "Life Expectancy") +
+  theme_minimal()
+```
+
+This enhanced scatter plot adds a third variable—PM2.5 pollution—by coloring each point based on its pollution level using the plasma color scale. While the x-axis represents median income and the y-axis shows life expectancy (as in the previous chart), the color gradient introduces an additional layer of insight.
+
+The visual confirms our earlier finding of a positive relationship between income and life expectancy, but also highlights that higher pollution levels (yellow tones) are more concentrated in counties with lower income and life expectancy. This reinforces the possibility of a compounding disadvantage: counties with lower socioeconomic status may also be exposed to greater environmental risks, which collectively impact health outcomes.
+```{r}
+ggplot(combined_data, aes(x = median_income, y = life_expectancy, color = pm25_annual_avg)) +
+  geom_point(alpha = 0.7) +
+  scale_color_viridis_c(option = "plasma", name = "PM2.5") +
+  labs(title = "Life Expectancy vs Income (Colored by PM2.5)",
+       x = "Median Income ($)", y = "Life Expectancy") +
+  theme_minimal()
+```
+
+This faceted plot breaks down the relationship between income and life expectancy by PM2.5 pollution tier, allowing us to compare trends across low, medium, and high exposure groups. Each panel shows a linear trend line, helping us assess whether income has a consistent effect on life expectancy regardless of pollution level.
+
+In Tier 1 (low PM2.5), counties generally have higher life expectancy and the strongest, most consistent positive relationship with income. Tier 2 shows a similar trend, though the spread is slightly wider. Tier 3 (high pollution) still shows a positive slope, but counties tend to have lower life expectancy overall, and more variability, suggesting pollution may dampen the benefits of higher income.
+
+This visualization supports the idea that both pollution and income play a role in shaping health outcomes, and separating counties by exposure tier reveals important interaction effects.
+```{r}
+combined_data %>%
+  mutate(pm25_tier = ntile(pm25_annual_avg, 3)) %>%
+  ggplot(aes(x = median_income, y = life_expectancy)) +
+  geom_point(alpha = 0.6, color = "steelblue") +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  facet_wrap(~ pm25_tier, labeller = label_both) +
+  labs(title = "Life Expectancy vs Income Across PM2.5 Tiers") +
+  theme_minimal()
+```
+
+This 3D scatter plot, created using Plotly, visualizes the relationship between income, life expectancy, and PM2.5 levels across U.S. counties. Each point represents a county, with:
+- X-axis: Median household income
+- Y-axis: Life expectancy
+- Z-axis: Annual average PM2.5 pollution
+- Color: PM2.5 value (Viridis color scale)
+
+This interactive plot helps us explore multidimensional patterns. For example, we can spot clusters of counties with high income and high life expectancy (top left) and others with low income, high pollution, and low life expectancy (bottom right). The color gradient further reinforces that counties with worse air quality tend to be concentrated in areas with lower health outcomes, even when income is controlled.
+
+This visualization is useful for detecting outliers and exploring joint effects in three dimensions that are hard to capture in 2D plots.
+
+```{r}
+plot_ly(combined_data,
+        x = ~median_income,
+        y = ~life_expectancy,
+        z = ~pm25_annual_avg,
+        text = ~paste(county, state),
+        type = "scatter3d",
+        mode = "markers",
+        marker = list(size = 4, color = ~pm25_annual_avg, colorscale = 'Viridis')) %>%
+  layout(title = "Income, Life Expectancy & PM2.5")
+```
+
+As an additional visualization, we created a county-level choropleth map of California using the choroplethr package to display life expectancy across the state. This map helps us zoom in on a single state to observe within-state disparities more clearly. Counties are shaded from light to dark blue based on their average life expectancy, allowing us to spot which regions are doing better or worse relative to others. For example, we can see that counties in southern California tend to have higher life expectancy compared to some inland or northern regions. This kind of geographic breakdown adds valuable context to our national-level findings.
+```{r}
+combined_data %>%
+  filter(state == "CA") %>%
+  select(region = fips, value = life_expectancy) %>%
+  mutate(region = as.integer(region)) %>%
+  county_choropleth(title = "Life Expectancy in California", legend = "Years", num_colors = 7, state_zoom = "california")
+```
+
+This visualization identifies outlier counties—places where both PM2.5 levels are high and life expectancy is unexpectedly high as well. In the code, we filtered for counties with PM2.5 above 10µg/m³ and life expectancy above 80 years. We labeled those counties directly on the scatterplot to draw attention to them.
+
+We included this plot to highlight exceptions to the general trend: although we observe a negative correlation between pollution and life expectancy (represented by the red regression line), a few counties stand out by defying this pattern. These anomalies raise important questions about what other protective factors (like access to healthcare or wealth) might be supporting longevity in these polluted areas.
+```{r}
+combined_data %>%
+  filter(pm25_annual_avg > 10 & life_expectancy > 80)
+
+ggplot(combined_data, aes(x = pm25_annual_avg, y = life_expectancy)) +
+  geom_point(alpha = 0.6) +
+  geom_text(data = . %>% filter(pm25_annual_avg > 10 & life_expectancy > 80),
+            aes(label = county), vjust = -1, size = 3) +
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  labs(title = "Outlier Counties: High Pollution & High Life Expectancy") +
+  theme_minimal()
+```
+
