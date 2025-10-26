@@ -1,8 +1,8 @@
-Overview
+## **Overview**
 
 This project analyzes how air pollution (PM2.5) and median household income relate to life expectancy across U.S. counties. Using public data from the CDC, EPA, and U.S. Census Bureau, it explores socioeconomic and environmental factors shaping health disparities.
 
-Method
+## **Method**
 
 	•	Cleaned and merged datasets using standardized FIPS codes.
   
@@ -12,7 +12,7 @@ Method
   
 	•	Visualized relationships using scatterplots, boxplots, and maps.
 
-Findings
+## **Findings**
 
 	•	Higher PM2.5 → lower life expectancy.
   
@@ -20,7 +20,8 @@ Findings
   
 	•	Counties with high pollution + low income (mainly South/Midwest) show the poorest outcomes.
 
-Team
+## **Team**
 
 Ashwath Ramsundar and Manideep Pendyala
-Data Wrangling – Rutgers University, Spring 2025
+
+## **Data Wrangling – Rutgers University, Spring 2025**
